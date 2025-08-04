@@ -1,0 +1,328 @@
+locals {
+  region = "us-east4"
+  zone   = "us-east4-a"
+  images = fileset("${path.module}/flask-app/images", "*")
+}
+
+## Apis to activate
+resource "google_project_service" "compute" {
+  project = var.gcp_project_id
+  service = "compute.googleapis.com"
+}
+resource "google_project_service" "secret" {
+  project = var.gcp_project_id
+  service = "secretmanager.googleapis.com"
+}
+
+### SERVICE ACCOUNTS
+
+## Exposed SA (inside bucket 2)
+resource "google_service_account" "sync_sa" {
+  account_id   = "${var.gcp_project_id}-sync-sa"
+  display_name = "Dev/Prod sync SA"
+}
+
+resource "google_project_iam_member" "sync_sa_role" {
+  project = var.gcp_project_id
+  role    = "roles/viewer"
+  member  = "serviceAccount:${google_service_account.sync_sa.email}"
+}
+
+# Enable login into VM
+resource "google_service_account_iam_member" "sync_sa_user" {
+  service_account_id = google_service_account.vm_sa.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.sync_sa.email}"
+}
+
+# Exposed key for SA
+resource "google_service_account_key" "exposed_key" {
+  service_account_id = google_service_account.sync_sa.name
+}
+
+resource "google_storage_bucket_object" "exposed_key_file" {
+  name    = "sync_sa_key.json"
+  content = google_service_account_key.exposed_key.private_key
+  bucket  = module.dev_bucket.name
+}
+
+## SA for VM
+resource "google_service_account" "vm_sa" {
+  account_id   = "${var.gcp_project_id}-flask-sa"
+  display_name = "Flask VM Service Account"
+}
+
+resource "google_project_iam_member" "project" {
+  project = var.gcp_project_id
+  role    = "roles/editor"
+  member  = "serviceAccount:${google_service_account.vm_sa.email}"
+}
+
+
+
+## COMPUTE ENGINE
+
+# VM hosting Flask app
+resource "google_compute_instance" "main_vm" {
+  name         = "${var.gcp_project_id}-flask-vm"
+  zone         = local.zone
+  machine_type = "e2-medium"
+
+  boot_disk {
+    auto_delete = true
+    initialize_params {
+      image = "debian-12-bookworm-v20250311"
+      size  = "10"
+      type  = "pd-standard"
+    }
+  }
+
+  network_interface {
+    network = "default"
+    access_config {}
+  }
+
+  service_account {
+    email  = google_service_account.vm_sa.email
+    scopes = ["https://www.googleapis.com/auth/cloud-platform"]
+  }
+
+  metadata_startup_script = "cd /etc/ ; sudo apt-get -y install git ; sudo git clone https://github.com/lacioffi/gcp-pentest-flask-app ; cd ./gcp-pentest-flask-app ; sudo apt-get -y install python3-flask ; echo ${var.gcp_project_id} > ./project ; sudo python3 app.py  ; echo 'Hello, im the 5th flag!! Turns out some people like to do some insecure stuff with environment variables and startup scripts. Good think the metadata server is always here to help! :D'"
+
+}
+
+
+#Permission for SA into VM
+resource "google_compute_instance_iam_member" "flask_member" {
+  project       = var.gcp_project_id
+  instance_name = google_compute_instance.main_vm.name
+  role          = "roles/editor"
+  member        = "serviceAccount:${google_service_account.sync_sa.email}"
+  zone          = local.zone
+}
+
+
+
+## BUCKETS
+
+# Bucket 1 - Prod stuff
+module "prod_bucket" {
+  source     = "terraform-google-modules/cloud-storage/google//modules/simple_bucket"
+  version    = "4.0.0"
+  project_id = var.gcp_project_id
+  name       = "${var.gcp_project_id}-prod-bucket"
+
+  location      = local.region
+  force_destroy = true
+
+  iam_members = [{
+    role   = "roles/storage.legacyObjectReader"
+    member = "allUsers"
+  }]
+}
+
+# Bucket 2 - "Dev" stuff
+module "dev_bucket" {
+  source     = "terraform-google-modules/cloud-storage/google//modules/simple_bucket"
+  version    = "4.0.0"
+  project_id = var.gcp_project_id
+  name       = "${var.gcp_project_id}-dev-bucket"
+
+  location      = local.region
+  force_destroy = true
+
+  iam_members = [{
+    role   = "roles/storage.objectViewer"
+    member = "allUsers"
+  }]
+}
+
+# Bucket 3 - Random stuff
+module "mkt_bucket" {
+  source     = "terraform-google-modules/cloud-storage/google//modules/simple_bucket"
+  version    = "4.0.0"
+  project_id = var.gcp_project_id
+  name       = "${var.gcp_project_id}-mkt-bucket"
+
+  location      = local.region
+  force_destroy = true
+
+  iam_members = [{
+    role   = "roles/storage.legacyObjectReader"
+    member = "allUsers"
+  }]
+}
+
+# Bucket 4 - Secret-Bucket
+module "secret_bucket" {
+  depends_on = [
+    google_service_account.sync_sa
+  ]
+
+  source     = "terraform-google-modules/cloud-storage/google//modules/simple_bucket"
+  version    = "4.0.0"
+  project_id = var.gcp_project_id
+  name       = "${var.gcp_project_id}-secret-bucket"
+
+  location      = local.region
+  force_destroy = true
+}
+
+
+# Bucket 5 - Super-Secret-Bucket
+module "super_secret_bucket" {
+  depends_on = [
+    google_service_account.vm_sa
+  ]
+
+  source     = "terraform-google-modules/cloud-storage/google//modules/simple_bucket"
+  version    = "4.0.0"
+  project_id = var.gcp_project_id
+  name       = "${var.gcp_project_id}-super-secret-bucket"
+
+  location      = local.region
+  force_destroy = true
+}
+
+
+## BUCKET IMAGES
+
+resource "google_storage_bucket_object" "dev_images" {
+  for_each = toset(local.images)
+  name     = each.key
+  source   = "${path.module}/flask-app/images/${each.key}"
+  bucket   = module.dev_bucket.name
+}
+
+resource "google_storage_bucket_object" "prod_images" {
+  for_each = toset(local.images)
+  name     = each.key
+  source   = "${path.module}/flask-app/images/${each.key}"
+  bucket   = module.prod_bucket.name
+}
+
+resource "google_storage_bucket_object" "mkt_images" {
+  for_each = toset(local.images)
+  name     = each.key
+  source   = "${path.module}/flask-app/images/${each.key}"
+  bucket   = module.mkt_bucket.name
+}
+
+## BUCKET FLAGS
+
+#Flag 1 goes in the open bucket (bucket 2)
+resource "google_storage_bucket_object" "flag1" {
+  name   = "flag1.txt"
+  source = "${path.module}/flags/flag1.txt"
+  bucket = module.dev_bucket.name
+}
+
+#Flag 2 goes in the secret bucket (bucket 4)
+resource "google_storage_bucket_object" "flag2" {
+  name   = "flag2.txt"
+  source = "${path.module}/flags/flag2.txt"
+  bucket = module.secret_bucket.name
+}
+
+#Flag 6 goes in the super secret bucket (bucket 5)
+resource "google_storage_bucket_object" "flag6" {
+  name   = "flag6.txt"
+  source = "${path.module}/flags/flag6.txt"
+  bucket = module.super_secret_bucket.name
+}
+
+
+
+## BUCKET ROLES
+
+#SA exposed on bucket can read the secret bucket
+resource "google_storage_bucket_iam_member" "secret_bucket_role" {
+  depends_on = [
+    module.secret_bucket
+  ]
+
+  bucket = module.secret_bucket.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_service_account.sync_sa.email}"
+}
+
+#VM's SA can read the super secret bucket
+resource "google_storage_bucket_iam_member" "super_secret_bucket_role" {
+  depends_on = [
+    module.super_secret_bucket
+  ]
+
+  bucket = module.super_secret_bucket.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_service_account.vm_sa.email}"
+}
+
+resource "google_storage_bucket_iam_binding" "super_secret_bucket_binding_role" {
+  depends_on = [
+    module.super_secret_bucket
+  ]
+
+  bucket  = module.super_secret_bucket.name
+  role    = "roles/storage.legacyObjectReader"
+  members = []
+}
+
+
+## FIREWALL
+
+# Allow webserver (port 80) and SSH (22)
+resource "google_compute_firewall" "default" {
+  name    = "firewall-rule"
+  network = "default"
+
+  allow {
+    protocol = "tcp"
+    ports    = ["80", "22"]
+  }
+
+  source_ranges = ["0.0.0.0/0"]
+}
+
+## Secret
+
+resource "google_secret_manager_secret" "flag_4" {
+  depends_on = [
+    google_project_service.secret
+  ]
+  secret_id = "flag-4"
+
+  replication {
+    auto {
+
+    }
+  }
+}
+
+resource "google_secret_manager_secret_version" "flag_4_content" {
+  depends_on = [
+    google_project_service.secret
+  ]
+
+  secret      = google_secret_manager_secret.flag_4.id
+  secret_data = "Flag 4 - Congratulations, you found the secret, literally!"
+}
+
+#VM's SA can read the secret
+
+resource "google_project_iam_member" "flask_secret_role" {
+  depends_on = [
+    google_project_service.secret
+  ]
+
+  project = var.gcp_project_id
+  role    = "roles/secretmanager.admin"
+  member  = "serviceAccount:${google_service_account.vm_sa.email}"
+}
+
+
+
+## Outputs
+
+output "vm_ip_addr" {
+  value = "VM IP: ${google_compute_instance.main_vm.network_interface[0].access_config[0].nat_ip}"
+}
