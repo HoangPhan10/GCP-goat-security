@@ -1,8 +1,6 @@
 # GCP-pentest-lab
 A vulnerable environment for exploring common GCP misconfigurations and vulnerabilities
 
-![image](https://github.com/lacioffi/GCP-pentest-lab/assets/18557205/e348d414-0406-478d-ab74-45fb05bfe5fd)
-
 This lab focuses entirely on <b>exploiting Cloud Misconfigurations</b>, <b>Cloud-Native privilege escalation</b> and similar stuff. This means that no web exploits, OS-level privilege escalation, etc need to be used. Instead, you'll use GCP tools and features to explore any credentials you find and look for juicy flags or escalation paths.
 
 

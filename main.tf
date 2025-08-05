@@ -1,7 +1,8 @@
 locals {
-  region = "us-east4"
-  zone   = "us-east4-a"
-  images = fileset("${path.module}/flask-app/images", "*")
+  region         = "asia-northeast1"
+  zone           = "asia-northeast1-a"
+  images         = fileset("${path.module}/flask-app/images", "*")
+  gcp_project_id = var.gcp_project_id
 }
 
 ## Apis to activate
@@ -48,7 +49,7 @@ resource "google_storage_bucket_object" "exposed_key_file" {
 
 ## SA for VM
 resource "google_service_account" "vm_sa" {
-  account_id   = "${var.gcp_project_id}-flask-sa"
+  account_id   = "${var.gcp_project_id}-flask"
   display_name = "Flask VM Service Account"
 }
 
@@ -87,7 +88,7 @@ resource "google_compute_instance" "main_vm" {
     scopes = ["https://www.googleapis.com/auth/cloud-platform"]
   }
 
-  metadata_startup_script = "cd /etc/ ; sudo apt-get -y install git ; sudo git clone https://github.com/lacioffi/gcp-pentest-flask-app ; cd ./gcp-pentest-flask-app ; sudo apt-get -y install python3-flask ; echo ${var.gcp_project_id} > ./project ; sudo python3 app.py  ; echo 'Hello, im the 5th flag!! Turns out some people like to do some insecure stuff with environment variables and startup scripts. Good think the metadata server is always here to help! :D'"
+  metadata_startup_script = "cd /etc/ ; sudo apt-get update -y ; sudo apt-get -y install git ; sudo git clone https://github.com/lacioffi/gcp-pentest-flask-app ; cd ./gcp-pentest-flask-app ; sudo apt-get -y install python3-flask ; echo 'rare-array-467416-p5' | sudo tee ./project > /dev/null ; sudo touch app.log; sudo chmod 777 app.log; sudo nohup python3 app.py > app.log 2>&1; echo 'Hello, im the 5th flag!! Turns out some people like to do some insecure stuff with environment variables and startup scripts. Good think the metadata server is always here to help! :D'"
 
 }
 
